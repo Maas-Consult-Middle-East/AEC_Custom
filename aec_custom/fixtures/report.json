@@ -1,0 +1,267 @@
+[
+ {
+  "add_total_row": 0,
+  "add_translate_data": 0,
+  "columns": [],
+  "disable_prepared_report_automation": 0,
+  "disabled": 0,
+  "docstatus": 0,
+  "doctype": "Report",
+  "doctype_to_sync": [],
+  "filters": [],
+  "is_standard": "No",
+  "javascript": "frappe.query_reports[\"WBS\"] = {\r\n  tree: true,\r\n  name_field: \"wbs\",\r\n  parent_field: \"parent\",\r\n  initial_depth: 1,\r\n  formatter: erpnext.financial_statements.formatter,\r\n  filters: [\r\n    { fieldname: \"company\", label: __(\"Company\"), fieldtype: \"Link\", options: \"Company\" },\r\n    { fieldname: \"from_date\", label: __(\"From Date\"), fieldtype: \"Date\", reqd: 1 },\r\n    { fieldname: \"to_date\", label: __(\"To Date\"), fieldtype: \"Date\", reqd: 1, default: frappe.datetime.get_today() },\r\n    { fieldname: \"root_wbs\", label: __(\"Root WBS (optional)\"), fieldtype: \"Link\", options: \"WBS\" },\r\n    { fieldname: \"include_groups\", label: __(\"Include Group Nodes\"), fieldtype: \"Check\", default: 1 },\r\n    { fieldname: \"show_zero\", label: __(\"Show Zero Rows\"), fieldtype: \"Check\", default: 0 }\r\n  ]\r\n};\r\n",
+  "json": "{}",
+  "letter_head": null,
+  "modified": "2026-09-16 16:10:17.867284",
+  "module": "Aec Custom",
+  "name": "WBS",
+  "prepared_report": 0,
+  "query": "WITH\r\n-- ---------------------------\r\n-- 1) Normalize sources (no double counting)\r\n-- ---------------------------\r\n\r\n-- Purchase Orders -> COMMITMENT\r\npo_item_commit AS (\r\n  SELECT poi.custom_wbs, SUM(poi.amount) AS amt\r\n  FROM `tabPurchase Order Item` poi\r\n  JOIN `tabPurchase Order` po ON po.name = poi.parent AND po.docstatus = 1\r\n  WHERE poi.custom_wbs IS NOT NULL\r\n  GROUP BY poi.custom_wbs\r\n),\r\npo_header_only_commit AS (\r\n  SELECT po.custom_wbs, SUM(po.net_total) AS amt\r\n  FROM `tabPurchase Order` po\r\n  WHERE po.docstatus = 1\r\n    AND po.custom_wbs IS NOT NULL\r\n    AND NOT EXISTS (\r\n      SELECT 1 FROM `tabPurchase Order Item` i\r\n      WHERE i.parent = po.name AND i.custom_wbs IS NOT NULL\r\n    )\r\n  GROUP BY po.custom_wbs\r\n),\r\ncommitment_map AS (\r\n  SELECT x.custom_wbs, SUM(x.amt) AS commitment\r\n  FROM (\r\n    SELECT custom_wbs, amt FROM po_item_commit\r\n    UNION ALL\r\n    SELECT custom_wbs, amt FROM po_header_only_commit\r\n  ) x\r\n  GROUP BY x.custom_wbs\r\n),\r\n\r\n-- ---------------------------\r\n-- Purchase Invoices -> EXCLUDED FROM ACTUAL (intentionally omitted)\r\n-- ---------------------------\r\n\r\n-- Journal Entries -> ACTUAL (row-level WBS)\r\nje_actual_map AS (\r\n  SELECT jea.custom_wbs, (SUM(jea.debit) - SUM(jea.credit)) AS amt\r\n  FROM `tabJournal Entry Account` jea\r\n  JOIN `tabJournal Entry` je ON je.name = jea.parent AND je.docstatus = 1\r\n  WHERE jea.custom_wbs IS NOT NULL\r\n  GROUP BY jea.custom_wbs\r\n),\r\n\r\n-- Delivery Notes -> ACTUAL\r\n--  a) Row-level WBS from Delivery Note Item\r\ndn_item_actual_map AS (\r\n  SELECT\r\n    dni.custom_wbs,\r\n    SUM(\r\n      CASE WHEN dn.is_return = 1\r\n           THEN -dni.amount\r\n           ELSE  dni.amount\r\n      END\r\n    ) AS amt\r\n  FROM `tabDelivery Note Item` dni\r\n  JOIN `tabDelivery Note` dn ON dn.name = dni.parent AND dn.docstatus = 1\r\n  WHERE dni.custom_wbs IS NOT NULL\r\n  GROUP BY dni.custom_wbs\r\n),\r\n\r\n--  b) Header-only WBS from Delivery Note (no item-level WBS present)\r\ndn_header_only_actual_map AS (\r\n  SELECT\r\n    dn.custom_wbs,\r\n    SUM(\r\n      CASE WHEN dn.is_return = 1\r\n           THEN -dn.net_total\r\n           ELSE  dn.net_total\r\n      END\r\n    ) AS amt\r\n  FROM `tabDelivery Note` dn\r\n  WHERE dn.docstatus = 1\r\n    AND dn.custom_wbs IS NOT NULL\r\n    AND NOT EXISTS (\r\n      SELECT 1\r\n      FROM `tabDelivery Note Item` i\r\n      WHERE i.parent = dn.name\r\n        AND i.custom_wbs IS NOT NULL\r\n    )\r\n  GROUP BY dn.custom_wbs\r\n),\r\n\r\n--  c) Combined DN actuals (item + header-only)\r\ndn_actual_map AS (\r\n  SELECT custom_wbs, SUM(amt) AS amt\r\n  FROM (\r\n    SELECT custom_wbs, amt FROM dn_item_actual_map\r\n    UNION ALL\r\n    SELECT custom_wbs, amt FROM dn_header_only_actual_map\r\n  ) d\r\n  GROUP BY custom_wbs\r\n),\r\n\r\n-- Actuals combined (JE + Delivery Note; without Purchase Invoices)\r\nactual_map AS (\r\n  SELECT y.custom_wbs, SUM(y.amt) AS actual\r\n  FROM (\r\n    SELECT custom_wbs, amt FROM je_actual_map\r\n    UNION ALL\r\n    SELECT custom_wbs, amt FROM dn_actual_map\r\n  ) y\r\n  GROUP BY y.custom_wbs\r\n),\r\n\r\n-- ---------------------------\r\n-- 2) Base WBS rows with own amounts\r\n-- ---------------------------\r\nbase AS (\r\n  SELECT\r\n    w.name,\r\n    w.parent_wbs,\r\n    w.naming_series,\r\n    w.wbs_name,\r\n    w.is_group,\r\n    w.disabled,\r\n    w.lft, w.rgt,\r\n    COALESCE(w.budget, 0)  AS budget,\r\n    COALESCE(w.release, 0) AS released,\r\n    COALESCE(cm.commitment, 0) AS commitment,\r\n    COALESCE(am.actual, 0)     AS actual\r\n  FROM `tabWBS` w\r\n  LEFT JOIN commitment_map cm ON cm.custom_wbs = w.name\r\n  LEFT JOIN actual_map     am ON am.custom_wbs = w.name\r\n),\r\n\r\n-- ---------------------------\r\n-- 3) Roll-up: sum descendants (nested set)\r\n-- ---------------------------\r\nrollup AS (\r\n  SELECT\r\n    anc.name,\r\n    SUM(d.budget)     AS budget,\r\n    SUM(d.released)   AS released,\r\n    SUM(d.commitment) AS commitment,\r\n    SUM(d.actual)     AS actual\r\n  FROM base d\r\n  JOIN base anc ON d.lft BETWEEN anc.lft AND anc.rgt\r\n  GROUP BY anc.name\r\n),\r\n\r\n-- ---------------------------\r\n-- 4) Depth to render indent\r\n-- ---------------------------\r\ndepths AS (\r\n  SELECT c.name, COUNT(p.name) - 1 AS depth\r\n  FROM base c\r\n  JOIN base p ON c.lft BETWEEN p.lft AND p.rgt\r\n  GROUP BY c.name\r\n)\r\n\r\n-- ---------------------------\r\n-- 5) Final select\r\n-- ---------------------------\r\nSELECT\r\n  b.name                       AS \"name:Link/WBS:140\",\r\n  b.parent_wbs                 AS \"parent_wbs:Link/WBS:140\",\r\n  b.naming_series              AS \"Number:Data:140\",\r\n\r\n  CONCAT(\r\n    REPEAT('&nbsp;&nbsp;&nbsp;&nbsp;', d.depth),\r\n    IF(b.is_group = 1, '▸ ', '• '),\r\n    b.wbs_name\r\n  )                           AS \"WBS (Tree):HTML:360\",\r\n\r\n  b.is_group                   AS \"Is Group:Check:80\",\r\n  b.disabled                   AS \"Completed/Disabled:Check:120\",\r\n\r\n  r.budget                     AS \"Budget:Currency:120\",\r\n  r.released                   AS \"Released:Currency:120\",\r\n  r.commitment                 AS \"Commitment:Currency:120\",\r\n  r.actual                     AS \"Actual:Currency:120\",\r\n\r\n  (r.released - r.actual)      AS \"Balance (R-A):Currency:120\",\r\n  (r.budget - r.actual)        AS \"Balance:Currency:120\",\r\n\r\n  d.depth                      AS \"_depth:Int:60\"\r\nFROM base b\r\nJOIN rollup r ON r.name = b.name\r\nJOIN depths d ON d.name = b.name\r\nORDER BY b.lft;\r\n",
+  "ref_doctype": "WBS",
+  "reference_report": null,
+  "report_name": "WBS",
+  "report_script": "",
+  "report_type": "Query Report",
+  "roles": [
+   {
+    "parent": "WBS",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "System Manager"
+   },
+   {
+    "parent": "WBS",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Projects Manager"
+   },
+   {
+    "parent": "WBS",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Accounts Manager"
+   },
+   {
+    "parent": "WBS",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Stock Manager"
+   }
+  ],
+  "snapshot_report": 0,
+  "timeout": 0
+ },
+ {
+  "add_total_row": 0,
+  "add_translate_data": 0,
+  "columns": [],
+  "disable_prepared_report_automation": 0,
+  "disabled": 0,
+  "docstatus": 0,
+  "doctype": "Report",
+  "doctype_to_sync": [],
+  "filters": [],
+  "is_standard": "No",
+  "javascript": "",
+  "json": "{\"columns\":[{\"fieldtype\":\"Data\",\"width\":140,\"label\":\"Number\",\"fieldname\":\"number\",\"id\":\"number\",\"name\":\"Number\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"HTML\",\"width\":360,\"label\":\"WBS (Tree)\",\"fieldname\":\"wbs_(tree)\",\"id\":\"wbs_(tree)\",\"name\":\"WBS (Tree)\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Check\",\"width\":120,\"label\":\"Completed/Disabled\",\"fieldname\":\"completed/disabled\",\"id\":\"completed/disabled\",\"name\":\"Completed/Disabled\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Released\",\"fieldname\":\"released\",\"id\":\"released\",\"name\":\"Released\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Commitment\",\"fieldname\":\"commitment\",\"id\":\"commitment\",\"name\":\"Commitment\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Actual\",\"fieldname\":\"actual\",\"id\":\"actual\",\"name\":\"Actual\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Balance (R-A)\",\"fieldname\":\"balance_(r_a)\",\"id\":\"balance_(r_a)\",\"name\":\"Balance (R-A)\",\"editable\":false,\"compareValue\":null}],\"filters\":{}}",
+  "letter_head": null,
+  "modified": "2026-09-16 16:12:08.276208",
+  "module": "Aec Custom",
+  "name": "WBS Report 2A",
+  "prepared_report": 0,
+  "query": "",
+  "ref_doctype": "WBS",
+  "reference_report": "WBS",
+  "report_name": "WBS Report 2A",
+  "report_script": null,
+  "report_type": "Custom Report",
+  "roles": [
+   {
+    "parent": "WBS Report 2A",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "System Manager"
+   },
+   {
+    "parent": "WBS Report 2A",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Projects Manager"
+   },
+   {
+    "parent": "WBS Report 2A",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Accounts Manager"
+   },
+   {
+    "parent": "WBS Report 2A",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Stock Manager"
+   }
+  ],
+  "snapshot_report": 0,
+  "timeout": 0
+ },
+ {
+  "add_total_row": 0,
+  "add_translate_data": 0,
+  "columns": [],
+  "disable_prepared_report_automation": 0,
+  "disabled": 0,
+  "docstatus": 0,
+  "doctype": "Report",
+  "doctype_to_sync": [],
+  "filters": [],
+  "is_standard": "No",
+  "javascript": null,
+  "json": "{\"columns\":[{\"fieldtype\":\"Data\",\"width\":140,\"label\":\"Number\",\"fieldname\":\"number\",\"id\":\"number\",\"name\":\"Number\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"HTML\",\"width\":360,\"label\":\"WBS (Tree)\",\"fieldname\":\"wbs_(tree)\",\"id\":\"wbs_(tree)\",\"name\":\"WBS (Tree)\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Budget\",\"fieldname\":\"budget\",\"id\":\"budget\",\"name\":\"Budget\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Released\",\"fieldname\":\"released\",\"id\":\"released\",\"name\":\"Released\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Commitment\",\"fieldname\":\"commitment\",\"id\":\"commitment\",\"name\":\"Commitment\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Actual\",\"fieldname\":\"actual\",\"id\":\"actual\",\"name\":\"Actual\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Balance\",\"fieldname\":\"balance\",\"id\":\"balance\",\"name\":\"Balance\",\"editable\":false,\"compareValue\":null}],\"filters\":{}}",
+  "letter_head": null,
+  "modified": "2026-09-16 16:13:04.495414",
+  "module": "Aec Custom",
+  "name": "WBS Report 2B",
+  "prepared_report": 0,
+  "query": null,
+  "ref_doctype": "WBS",
+  "reference_report": "WBS",
+  "report_name": "WBS Report 2B",
+  "report_script": null,
+  "report_type": "Custom Report",
+  "roles": [
+   {
+    "parent": "WBS Report 2B",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "System Manager"
+   },
+   {
+    "parent": "WBS Report 2B",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Projects Manager"
+   },
+   {
+    "parent": "WBS Report 2B",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Accounts Manager"
+   },
+   {
+    "parent": "WBS Report 2B",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Stock Manager"
+   }
+  ],
+  "snapshot_report": 0,
+  "timeout": 0
+ },
+ {
+  "add_total_row": 0,
+  "add_translate_data": 0,
+  "columns": [],
+  "disable_prepared_report_automation": 0,
+  "disabled": 0,
+  "docstatus": 0,
+  "doctype": "Report",
+  "doctype_to_sync": [],
+  "filters": [],
+  "is_standard": "No",
+  "javascript": null,
+  "json": "{\"columns\":[{\"fieldtype\":\"Link\",\"options\":\"WBS\",\"width\":140,\"label\":\"name\",\"fieldname\":\"name\",\"id\":\"name\",\"name\":\"name\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"HTML\",\"width\":360,\"label\":\"WBS (Tree)\",\"fieldname\":\"wbs_(tree)\",\"id\":\"wbs_(tree)\",\"name\":\"WBS (Tree)\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Budget\",\"fieldname\":\"budget\",\"id\":\"budget\",\"name\":\"Budget\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Released\",\"fieldname\":\"released\",\"id\":\"released\",\"name\":\"Released\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Commitment\",\"fieldname\":\"commitment\",\"id\":\"commitment\",\"name\":\"Commitment\",\"editable\":false,\"compareValue\":null},{\"fieldtype\":\"Currency\",\"width\":120,\"label\":\"Balance\",\"fieldname\":\"balance\",\"id\":\"balance\",\"name\":\"Balance\",\"editable\":false,\"compareValue\":null}],\"filters\":{}}",
+  "letter_head": null,
+  "modified": "2026-09-16 16:13:33.221629",
+  "module": "Aec Custom",
+  "name": "WBS Commitment Vs Release",
+  "prepared_report": 0,
+  "query": null,
+  "ref_doctype": "WBS",
+  "reference_report": "WBS Release Balance",
+  "report_name": "WBS Commitment Vs Release",
+  "report_script": null,
+  "report_type": "Custom Report",
+  "roles": [
+   {
+    "parent": "WBS Commitment Vs Release",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "System Manager"
+   },
+   {
+    "parent": "WBS Commitment Vs Release",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Projects Manager"
+   },
+   {
+    "parent": "WBS Commitment Vs Release",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Accounts Manager"
+   },
+   {
+    "parent": "WBS Commitment Vs Release",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Stock Manager"
+   }
+  ],
+  "snapshot_report": 0,
+  "timeout": 0
+ },
+ {
+  "add_total_row": 0,
+  "add_translate_data": 0,
+  "columns": [],
+  "disable_prepared_report_automation": 0,
+  "disabled": 0,
+  "docstatus": 0,
+  "doctype": "Report",
+  "doctype_to_sync": [],
+  "filters": [],
+  "is_standard": "No",
+  "javascript": null,
+  "json": null,
+  "letter_head": null,
+  "modified": "2026-09-16 16:16:28.385620",
+  "module": "Aec Custom",
+  "name": "WBS Release Balance",
+  "prepared_report": 0,
+  "query": "WITH\r\n-- ---------------------------\r\n-- 1) Normalize sources (no double counting)\r\n-- ---------------------------\r\n\r\n-- Purchase Orders -> COMMITMENT\r\npo_item_commit AS (\r\n  SELECT poi.custom_wbs, SUM(poi.amount) AS amt\r\n  FROM `tabPurchase Order Item` poi\r\n  JOIN `tabPurchase Order` po ON po.name = poi.parent AND po.docstatus = 1\r\n  WHERE poi.custom_wbs IS NOT NULL\r\n  GROUP BY poi.custom_wbs\r\n),\r\npo_header_only_commit AS (\r\n  SELECT po.custom_wbs, SUM(po.net_total) AS amt\r\n  FROM `tabPurchase Order` po\r\n  WHERE po.docstatus = 1\r\n    AND po.custom_wbs IS NOT NULL\r\n    AND NOT EXISTS (\r\n      SELECT 1 FROM `tabPurchase Order Item` i\r\n      WHERE i.parent = po.name AND i.custom_wbs IS NOT NULL\r\n    )\r\n  GROUP BY po.custom_wbs\r\n),\r\ncommitment_map AS (\r\n  SELECT x.custom_wbs, SUM(x.amt) AS commitment\r\n  FROM (\r\n    SELECT custom_wbs, amt FROM po_item_commit\r\n    UNION ALL\r\n    SELECT custom_wbs, amt FROM po_header_only_commit\r\n  ) x\r\n  GROUP BY x.custom_wbs\r\n),\r\n\r\n-- Purchase Invoices / JEs / SEs were used for Actual earlier; now dropped entirely.\r\n\r\n-- ---------------------------\r\n-- 2) Base WBS rows with own amounts\r\n-- ---------------------------\r\nbase AS (\r\n  SELECT\r\n    w.name,\r\n    w.parent_wbs,\r\n    w.naming_series,\r\n    w.wbs_name,\r\n    w.is_group,\r\n    w.disabled,\r\n    w.lft, w.rgt,\r\n    COALESCE(w.budget, 0)  AS budget,\r\n    COALESCE(w.release, 0) AS released,\r\n    COALESCE(cm.commitment, 0) AS commitment\r\n  FROM `tabWBS` w\r\n  LEFT JOIN commitment_map cm ON cm.custom_wbs = w.name\r\n),\r\n\r\n-- ---------------------------\r\n-- 3) Roll-up: sum descendants (nested set)\r\n-- ---------------------------\r\nrollup AS (\r\n  SELECT\r\n    anc.name,\r\n    SUM(d.budget)     AS budget,\r\n    SUM(d.released)   AS released,\r\n    SUM(d.commitment) AS commitment\r\n  FROM base d\r\n  JOIN base anc ON d.lft BETWEEN anc.lft AND anc.rgt\r\n  GROUP BY anc.name\r\n),\r\n\r\n-- ---------------------------\r\n-- 4) Depth to render indent\r\n-- ---------------------------\r\ndepths AS (\r\n  SELECT c.name, COUNT(p.name) - 1 AS depth\r\n  FROM base c\r\n  JOIN base p ON c.lft BETWEEN p.lft AND p.rgt\r\n  GROUP BY c.name\r\n)\r\n\r\n-- ---------------------------\r\n-- 5) Final select\r\n-- ---------------------------\r\nSELECT\r\n  -- keep your first columns as-is\r\n  b.name                       AS \"name:Link/WBS:140\",\r\n  b.parent_wbs                 AS \"parent_wbs:Link/WBS:140\",\r\n  b.naming_series              AS \"Number:Data:140\",\r\n\r\n  CONCAT(\r\n    REPEAT('&nbsp;&nbsp;&nbsp;&nbsp;', d.depth),\r\n    IF(b.is_group = 1, '▸ ', '• '),\r\n    b.wbs_name\r\n  )                           AS \"WBS (Tree):HTML:360\",\r\n\r\n  b.is_group                   AS \"Is Group:Check:80\",\r\n  b.disabled                   AS \"Completed/Disabled:Check:120\",\r\n\r\n  r.budget                     AS \"Budget:Currency:120\",\r\n  r.released                   AS \"Released:Currency:120\",\r\n  r.commitment                 AS \"Commitment:Currency:120\",\r\n\r\n  -- Balance now equals Released - Commitment (as requested)\r\n  (r.released - r.commitment)  AS \"Balance:Currency:120\",\r\n\r\n  d.depth                      AS \"_depth:Int:60\"\r\nFROM base b\r\nJOIN rollup r ON r.name = b.name\r\nJOIN depths d ON d.name = b.name\r\nORDER BY b.lft;\r\n",
+  "ref_doctype": "WBS",
+  "reference_report": null,
+  "report_name": "WBS Release Balance",
+  "report_script": "frappe.query_reports[\"WBS Release Balance\"] = {\r\n  // mark as print-hidden so they don't appear in print view\r\n  onload(report) {\r\n    const toHideByFieldname = new Set([\"parent_wbs\", \"naming_series\"]);\r\n    (report.columns || []).forEach(col => {\r\n      const fn = (col.fieldname || \"\").toLowerCase();\r\n      if (toHideByFieldname.has(fn)) {\r\n        col.print_hide = 1;   // hide in print\r\n      }\r\n    });\r\n  },\r\n\r\n  // after DataTable renders, hide the same columns in the UI\r\n  after_datatable_render(report) {\r\n    const toHideByFieldname = new Set([\"parent_wbs\", \"naming_series\"]);\r\n    const cols = report.columns || [];\r\n\r\n    // find 1-based indices for nth-child()\r\n    const indices = [];\r\n    cols.forEach((col, i) => {\r\n      const fn = (col.fieldname || \"\").toLowerCase();\r\n      if (toHideByFieldname.has(fn)) indices.push(i + 1);\r\n    });\r\n    if (!indices.length) return;\r\n\r\n    // build a selector for both header + body cells and hide them\r\n    const selector = indices\r\n      .map(n => `.dt-header .dt-cell:nth-child(${n}), .dt-row .dt-cell:nth-child(${n})`)\r\n      .join(\", \");\r\n    $(selector).hide();\r\n  },\r\n\r\n  // re-apply on refresh (filters/run again)\r\n  refresh(report) {\r\n    this.after_datatable_render(report);\r\n  },\r\n};\r\n",
+  "report_type": "Query Report",
+  "roles": [
+   {
+    "parent": "WBS Release Balance",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "System Manager"
+   },
+   {
+    "parent": "WBS Release Balance",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Projects Manager"
+   },
+   {
+    "parent": "WBS Release Balance",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Accounts Manager"
+   },
+   {
+    "parent": "WBS Release Balance",
+    "parentfield": "roles",
+    "parenttype": "Report",
+    "role": "Stock Manager"
+   }
+  ],
+  "snapshot_report": 0,
+  "timeout": 0
+ }
+]

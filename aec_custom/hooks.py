@@ -230,5 +230,11 @@ fixtures = [
         "filters": [
             ["module", "=", "Aec Custom"]
         ]
+    },
+    {
+        "dt":"Report",
+        "filters":[
+            ["module", "=", "Aec Custom"]
+        ]
     }
 ]
