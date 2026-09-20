@@ -222,7 +222,7 @@
   "doctype_to_sync": [],
   "filters": [],
   "is_standard": "No",
-  "javascript": null,
+  "javascript": "frappe.query_reports[\"WBS Release Balance\"] = {\r\n  \r\n  onload(report) {\r\n    const toHideByFieldname = new Set([\"parent_wbs\", \"naming_series\"]);\r\n    (report.columns || []).forEach(col => {\r\n      const fn = (col.fieldname || \"\").toLowerCase();\r\n      if (toHideByFieldname.has(fn)) {\r\n        col.print_hide = 1;  \r\n      }\r\n    });\r\n  },\r\n\r\n  \r\n  after_datatable_render(report) {\r\n    const toHideByFieldname = new Set([\"parent_wbs\", \"naming_series\"]);\r\n    const cols = report.columns || [];\r\n\r\n    \r\n    const indices = [];\r\n    cols.forEach((col, i) => {\r\n      const fn = (col.fieldname || \"\").toLowerCase();\r\n      if (toHideByFieldname.has(fn)) indices.push(i + 1);\r\n    });\r\n    if (!indices.length) return;\r\n\r\n    \r\n    const selector = indices\r\n      .map(n => `.dt-header .dt-cell:nth-child(${n}), .dt-row .dt-cell:nth-child(${n})`)\r\n      .join(\", \");\r\n    $(selector).hide();\r\n  },\r\n\r\n  \r\n  refresh(report) {\r\n    this.after_datatable_render(report);\r\n  },\r\n};\r\n",
   "json": null,
   "letter_head": null,
   "modified": "2026-09-16 16:16:28.385620",
@@ -233,7 +233,7 @@
   "ref_doctype": "WBS",
   "reference_report": null,
   "report_name": "WBS Release Balance",
-  "report_script": "frappe.query_reports[\"WBS Release Balance\"] = {\r\n  \r\n  onload(report) {\r\n    const toHideByFieldname = new Set([\"parent_wbs\", \"naming_series\"]);\r\n    (report.columns || []).forEach(col => {\r\n      const fn = (col.fieldname || \"\").toLowerCase();\r\n      if (toHideByFieldname.has(fn)) {\r\n        col.print_hide = 1;  \r\n      }\r\n    });\r\n  },\r\n\r\n  \r\n  after_datatable_render(report) {\r\n    const toHideByFieldname = new Set([\"parent_wbs\", \"naming_series\"]);\r\n    const cols = report.columns || [];\r\n\r\n    \r\n    const indices = [];\r\n    cols.forEach((col, i) => {\r\n      const fn = (col.fieldname || \"\").toLowerCase();\r\n      if (toHideByFieldname.has(fn)) indices.push(i + 1);\r\n    });\r\n    if (!indices.length) return;\r\n\r\n    \r\n    const selector = indices\r\n      .map(n => `.dt-header .dt-cell:nth-child(${n}), .dt-row .dt-cell:nth-child(${n})`)\r\n      .join(\", \");\r\n    $(selector).hide();\r\n  },\r\n\r\n  \r\n  refresh(report) {\r\n    this.after_datatable_render(report);\r\n  },\r\n};\r\n",
+  "report_script": null,
   "report_type": "Query Report",
   "roles": [
    {
