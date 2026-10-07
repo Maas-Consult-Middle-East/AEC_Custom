@@ -1,85 +1,57 @@
-import json
 import frappe
 
-docname = frappe.form_dict.get("docname")
-items = frappe.form_dict.get("items")
 
-if not docname:
-    frappe.throw("Missing Supplier Quotation name")
+def update_supplier_quotation_items(doc, method=None):
+   
+    if not doc:
+        frappe.throw("Supplier Quotation document is missing")
 
-if not items:
-    frappe.throw("Missing items")
+    if doc.doctype != "Supplier Quotation":
+        frappe.throw("This function can only be used for Supplier Quotation")
 
-# ERPNext v14 Server Script fix
-# frappe.parse_json may not be available, use json.loads
-try:
-    items = json.loads(items)
-except Exception:
-    pass
+    items = doc.get("items") or []
 
-doc = frappe.get_doc("Supplier Quotation", docname)
+    if not items:
+        return
 
-if doc.docstatus != 1:
-    frappe.throw("This button is only for submitted Supplier Quotations")
+    for row in items:
 
-if not doc.has_permission("write"):
-    frappe.throw("You do not have permission to update this Supplier Quotation")
+        if not row.item_code:
+            continue
 
-existing_rows = {}
-for row in doc.get("items") or []:
-    existing_rows[row.name] = row
+        if not frappe.db.exists("Item", row.item_code):
+            frappe.throw(
+                "Item does not exist: " + str(row.item_code)
+            )
 
-updated_count = 0
-added_count = 0
+        item_doc = frappe.get_doc("Item", row.item_code)
 
-for item in items:
-    item_code = item.get("item_code")
+        row.item_name = row.item_name or item_doc.item_name
 
-    if not item_code:
-        continue
+    
+        row.description = (
+            row.description
+            or item_doc.description
+            or item_doc.item_name
+        )
 
-    if not frappe.db.exists("Item", item_code):
-        frappe.throw("Item does not exist: " + item_code)
+        row.stock_uom = item_doc.stock_uom
 
-    item_doc = frappe.get_doc("Item", item_code)
+        if not row.uom:
+            row.uom = item_doc.stock_uom
+        if not row.conversion_factor:
+            row.conversion_factor = 1
 
-    row_name = item.get("row_name")
+        qty = row.qty or 0
+        rate = row.rate or 0
 
-    if row_name and row_name in existing_rows:
-        row = existing_rows[row_name]
-        updated_count = updated_count + 1
-    else:
-        row = doc.append("items", {})
-        added_count = added_count + 1
+        row.amount = qty * rate
 
-    qty = item.get("qty") or 0
-    rate = item.get("rate") or 0
+    
+    doc.flags.ignore_validate_update_after_submit = True
 
-    row.item_code = item_code
-    row.item_name = item.get("item_name") or item_doc.item_name
-    row.description = item.get("description") or item_doc.description or item_doc.item_name
+    for row in doc.get("items") or []:
+        row.flags.ignore_validate_update_after_submit = True
 
-    row.qty = qty
-    row.rate = rate
-    row.amount = qty * rate
-
-    row.stock_uom = item_doc.stock_uom
-    row.uom = item.get("uom") or item_doc.stock_uom
-    row.conversion_factor = item.get("conversion_factor") or 1
-
-    if item.get("warehouse"):
-        row.warehouse = item.get("warehouse")
-
-doc.flags.ignore_validate_update_after_submit = True
-
-for row in doc.get("items") or []:
-    row.flags.ignore_validate_update_after_submit = True
-
-doc.run_method("calculate_taxes_and_totals")
-doc.save(ignore_permissions=True)
-
-frappe.response["message"] = {
-    "status": "success",
-    "updated": updated_count,
-    "added": added_count
-}
+  
+    doc.run_method("calculate_taxes_and_totals")
