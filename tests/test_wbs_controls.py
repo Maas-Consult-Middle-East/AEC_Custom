@@ -165,6 +165,11 @@ class AttendanceController(unittest.TestCase):
         result=self.module.post_supervisor_attendance('SHEET-1')
         self.assertEqual(result['posted_rows'],0)
         self.assertEqual(self.frappe.get_doc.call_count,1)
+    def test_posted_history_cannot_be_deleted_to_bypass_overlap_checks(self):
+        self.sheet().on_trash()
+        for sheet in [self.sheet(status='Posted'), self.sheet([row(in_checkin_ref='OLD-IN')])]:
+            with self.assertRaisesRegex(ValueError,'cannot be deleted'):
+                sheet.on_trash()
     def test_legacy_partial_post_requires_review(self):
         self.frappe.get_doc=MagicMock(return_value=self.sheet([row(in_checkin_ref='OLD-IN')]))
         with self.assertRaisesRegex(ValueError,'legacy'):

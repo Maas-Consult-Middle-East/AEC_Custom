@@ -24,6 +24,10 @@ def _signature(sheet):
 
 
 class SupervisorAttendanceSheet(Document):
+    def on_trash(self):
+        if self.status == "Posted" or any(row.in_checkin_ref or row.out_checkin_ref for row in self.employee):
+            frappe.throw(_("Posted or partially posted attendance cannot be deleted. Review corrections with HR."))
+
     def validate(self):
         old = self.get_doc_before_save()
         if old and old.status == "Posted":

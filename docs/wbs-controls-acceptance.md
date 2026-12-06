@@ -29,6 +29,7 @@ Run these checks on an isolated staging copy with integrations disabled. Do not 
 - Post a complete sheet: create one IN and one OUT per employee row. Verify hours and links. Post again: no new check-ins.
 - Missing WBS/out time, existing matching punch, insufficient Employee Checkin create permission or failure on the second punch: reject with no committed partial batch. Force a failure to prove transaction rollback on the real site.
 - Existing posted records remain readable; changing their employee, period, Project, WBS or generated references is rejected. Equivalent database Time/Datetime representations do not falsely mark a record changed.
+- Deleting a posted/linked-punch sheet is blocked so its interval cannot disappear from duplicate checks while the punches remain.
 - Review any legacy partially posted sheet with HR rather than silently reusing or deleting its punches.
 
 ## Scope and rollback
