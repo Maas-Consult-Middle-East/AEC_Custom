@@ -10,10 +10,12 @@
  "field_order": [
   "naming_series",
   "sheet_date",
+  "project",
   "supervisor",
   "status",
   "posted_on",
   "posted_by",
+  "wbs",
   "employee"
  ],
  "fields": [
@@ -43,7 +45,8 @@
    "fieldname": "status",
    "fieldtype": "Select",
    "label": "Status",
-   "options": "Draft\nPosted"
+   "options": "Draft\nPosted",
+   "read_only": 1
   },
   {
    "fieldname": "posted_on",
@@ -55,13 +58,27 @@
    "fieldname": "posted_by",
    "fieldtype": "Link",
    "label": "Posted By",
-   "options": "User"
+   "options": "User",
+   "read_only": 1
   },
   {
    "fieldname": "employee",
    "fieldtype": "Table",
    "label": "Employee",
    "options": "Supervisor Attendance Line"
+  },
+  {
+   "fieldname": "project",
+   "fieldtype": "Link",
+   "label": "Project",
+   "options": "Project",
+   "reqd": 1
+  },
+  {
+   "fieldname": "wbs",
+   "fieldtype": "Link",
+   "label": "Default WBS",
+   "options": "WBS"
   }
  ],
  "index_web_pages_for_search": 1,

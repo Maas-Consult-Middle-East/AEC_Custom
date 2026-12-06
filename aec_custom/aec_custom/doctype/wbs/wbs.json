@@ -10,10 +10,12 @@
   "lft",
   "rgt",
   "old_parent",
+  "project",
   "parent_wbs",
   "naming_series",
   "wbs_name",
   "is_group",
+  "is_manpower",
   "budget",
   "release",
   "disabled",
@@ -96,6 +98,21 @@
    "fieldtype": "Table",
    "label": "Budget Transfer History",
    "options": "WBS Budget Transfer Log"
+  },
+  {
+   "fieldname": "project",
+   "fieldtype": "Link",
+   "label": "Project",
+   "options": "Project",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "is_manpower",
+   "fieldtype": "Check",
+   "label": "Manpower",
+   "default": "0",
+   "in_list_view": 1,
+   "description": "Checked: Manpower. Unchecked: Material. Only Manpower WBS may be used for attendance."
   }
  ],
  "index_web_pages_for_search": 1,

@@ -1,390 +1,145 @@
 # Copyright (c) 2026, Salman Adayatt and contributors
 # For license information, please see license.txt
-
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import getdate, get_datetime, get_datetime_str, nowdate
+from frappe.utils import cint, getdate, nowdate
+from aec_custom.attendance_rules import attendance_datetime, attendance_period, periods_overlap
+
+
+def _signature(sheet):
+    header = tuple(str(sheet.get(key) or "") for key in ("supervisor", "sheet_date", "project", "wbs", "status"))
+    fields = ("name", "employee", "wbs", "check_in", "check_out", "check_in_time",
+              "check_out_time", "hours", "in_checkin_ref", "out_checkin_ref", "post_status")
+    def value(row, key):
+        raw = row.get(key)
+        if key == "hours":
+            return float(raw or 0)
+        if raw and key in ("check_in", "check_out"):
+            return attendance_datetime(raw, None, None).isoformat()
+        if raw is not None and raw != "" and key in ("check_in_time", "check_out_time"):
+            return attendance_datetime(None, raw, "2000-01-01").isoformat()
+        return str(raw or "")
+    return header, tuple(tuple(value(row, key) for key in fields) for row in sheet.employee)
 
 
 class SupervisorAttendanceSheet(Document):
-    def before_save(doc):
-            for row in doc.employee:
-                if row.check_in and row.check_out:
-                    start = frappe.utils.get_datetime(row.check_in)
-                    end = frappe.utils.get_datetime(row.check_out)
+    def validate(self):
+        old = self.get_doc_before_save()
+        if old and old.status == "Posted":
+            if _signature(old) != _signature(self):
+                frappe.throw(_("Posted attendance cannot be changed. Review corrections with HR."))
+            return
+        if self.status == "Posted" and not self.flags.get("attendance_posting"):
+            frappe.throw(_("Use Post Attendance to mark a sheet as Posted."))
+        if not self.project or not self.sheet_date:
+            frappe.throw(_("Select Project and Sheet Date before saving attendance."))
+        validate_attendance_wbs(self)
+        periods = []
+        for row in self.employee:
+            if not row.employee:
+                if row.check_in or row.check_out or row.check_in_time or row.check_out_time:
+                    frappe.throw(_("Row {0}: select Employee before entering times.").format(row.idx))
+                continue
+            try:
+                period = attendance_period(row, self.sheet_date)
+            except ValueError as error:
+                frappe.throw(_("Row {0}: {1}").format(row.idx, str(error)))
+            if not period:
+                row.hours = 0
+                continue
+            start, end = period
+            row.check_in, row.check_out = start, end
+            row.hours = round((end-start).total_seconds()/3600, 2) if end else 0
+            for previous, other_period in periods:
+                if previous.employee == row.employee and periods_overlap(period, other_period):
+                    frappe.throw(_("Rows {0} and {1}: this employee has overlapping working hours.").format(previous.idx, row.idx))
+            periods.append((row, period))
+        validate_other_sheets(self, periods)
 
-                    diff_seconds = (end - start).total_seconds()
 
-                    if diff_seconds <= 0:
-                        frappe.throw(f"Row {row.idx}: Check-Out must be after Check-In")
-
-                    row.hours = round(diff_seconds / 3600, 2)
-                else:
-                    row.hours = 0
-    
+def validate_attendance_wbs(sheet):
+    names = {row.wbs for row in sheet.employee if row.wbs} | ({sheet.wbs} if sheet.wbs else set())
+    for name in sorted(names):
+        wbs = frappe.db.get_value("WBS", name, ["project", "is_manpower", "is_group", "disabled"], as_dict=True)
+        if not wbs or wbs.project != sheet.project or not cint(wbs.is_manpower) or cint(wbs.disabled):
+            frappe.throw(_("Attendance WBS must be an active Manpower WBS belonging to the selected Project."))
 
 
-# ============================================================
-# GET SUPERVISOR TEAM
-# ============================================================
+def validate_other_sheets(sheet, periods):
+    employees = sorted({row.employee for row, _ in periods})
+    if not employees:
+        return
+    # Serialize each employee until commit/rollback, always in the same order.
+    frappe.db.sql("SELECT name FROM `tabEmployee` WHERE name IN %(employees)s ORDER BY name FOR UPDATE",
+                  {"employees": tuple(employees)})
+    # Current read sees concurrent commits under MariaDB REPEATABLE READ.
+    # Lock child rows only; other saves may already hold their own header lock.
+    existing = frappe.db.sql("""
+        SELECT name,parent,employee,check_in,check_out,check_in_time,check_out_time
+        FROM `tabSupervisor Attendance Line`
+        WHERE employee IN %(employees)s AND parent != %(sheet)s
+          AND parenttype='Supervisor Attendance Sheet' AND parentfield='employee'
+          AND docstatus < 2
+        ORDER BY employee,name FOR UPDATE
+    """, {"employees": tuple(employees), "sheet": sheet.name or ""}, as_dict=True)
+    dates = {}
+    for saved in existing:
+        if saved.parent not in dates:
+            dates[saved.parent] = frappe.db.get_value("Supervisor Attendance Sheet", saved.parent, "sheet_date")
+        try:
+            other = attendance_period(saved, dates[saved.parent])
+        except ValueError:
+            frappe.throw(_("An existing attendance period needs correction before this employee can be recorded again."))
+        if other:
+            for row, period in periods:
+                if row.employee == saved.employee and periods_overlap(period, other):
+                    frappe.throw(_("Row {0}: this employee already has overlapping working hours on another attendance sheet.").format(row.idx))
+
 
 @frappe.whitelist()
 def get_supervisor_team(supervisor=None, sheet_date=None):
-    """
-    Return unique employees assigned to the supervisor
-    and active on the selected date.
-    """
-
+    if not frappe.has_permission("Supervisor Attendance Sheet", "read"):
+        frappe.throw(_("Not permitted"), frappe.PermissionError)
     if not supervisor or not sheet_date:
         return []
-
-    sheet_date = getdate(sheet_date)
-
-    return frappe.db.sql(
-        """
-        SELECT DISTINCT employee
-        FROM `tabSupervisor WBS Assignment`
-        WHERE supervisor = %(supervisor)s
-            AND active = 1
-            AND from_date <= %(sheet_date)s
-            AND (
-                to_date IS NULL
-                OR to_date = ''
-                OR to_date >= %(sheet_date)s
-            )
-        ORDER BY employee ASC
-        """,
-        {
-            "supervisor": supervisor,
-            "sheet_date": sheet_date
-        },
-        pluck="employee"
-    )
+    return frappe.db.sql("""
+        SELECT DISTINCT employee FROM `tabSupervisor WBS Assignment`
+        WHERE supervisor=%(supervisor)s AND active=1 AND from_date<=%(day)s
+          AND (to_date IS NULL OR to_date='' OR to_date>=%(day)s)
+        ORDER BY employee
+    """, {"supervisor": supervisor, "day": getdate(sheet_date)}, pluck="employee")
 
 
-# ============================================================
-# POST SUPERVISOR ATTENDANCE
-# ============================================================
-
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def post_supervisor_attendance(sheet_name):
-    """
-    Create Employee Checkin records from
-    Supervisor Attendance Sheet.
-    """
-
     if not sheet_name:
-        frappe.throw(_("sheet_name is required"))
-
-    sheet = frappe.get_doc(
-        "Supervisor Attendance Sheet",
-        sheet_name
-    )
-
-    # Prevent duplicate posting
+        frappe.throw(_("Attendance sheet is required."))
+    frappe.db.sql("SELECT name FROM `tabSupervisor Attendance Sheet` WHERE name=%s FOR UPDATE", sheet_name)
+    sheet = frappe.get_doc("Supervisor Attendance Sheet", sheet_name)
+    sheet.check_permission("write")
     if sheet.status == "Posted":
-        return {
-            "ok": True,
-            "posted_rows": 0,
-            "skipped_rows": 0,
-            "error_rows": 0,
-            "msg": _("Already posted")
-        }
-
-    posted = 0
-    skipped = 0
-    errors = 0
-
-    sheet_date = sheet.sheet_date
-
-    for row in sheet.employee:
-
-        result = process_attendance_row(
-            row,
-            sheet_date
-        )
-
-        if result == "posted":
-            posted += 1
-
-        elif result == "skipped":
-            skipped += 1
-
-        else:
-            errors += 1
-
-    # --------------------------------------------------------
-    # UPDATE SHEET STATUS
-    # --------------------------------------------------------
-
-    update_sheet_status(
-        sheet,
-        posted
-    )
-
-    frappe.db.commit()
-
-    return {
-        "ok": True,
-        "posted_rows": posted,
-        "skipped_rows": skipped,
-        "error_rows": errors
-    }
-
-
-# ============================================================
-# PROCESS SINGLE ATTENDANCE ROW
-# ============================================================
-
-def process_attendance_row(row, sheet_date):
-    """
-    Process one employee attendance row.
-    Returns:
-        posted
-        skipped
-        error
-    """
-
-    employee = row.employee
-
-    check_in = build_datetime(
-        row.check_in,
-        row.check_in_time,
-        sheet_date
-    )
-
-    check_out = build_datetime(
-        row.check_out,
-        row.check_out_time,
-        sheet_date
-    )
-
-    # --------------------------------------------------------
-    # REQUIRED FIELDS
-    # --------------------------------------------------------
-
-    if not employee or not check_in:
-
-        update_row_status(
-            row,
-            status="Not Posted",
-            error_message=_("Missing Employee or Check In Time")
-        )
-
-        return "skipped"
-
-    try:
-
-        check_in_datetime = get_datetime(check_in)
-
-        check_out_datetime = (
-            get_datetime(check_out)
-            if check_out
-            else None
-        )
-
-        # ----------------------------------------------------
-        # VALIDATE TIME
-        # ----------------------------------------------------
-
-        if (
-            check_out_datetime
-            and check_out_datetime <= check_in_datetime
-        ):
-
-            update_row_status(
-                row,
-                status="Error",
-                error_message=_(
-                    "Check Out must be after Check In"
-                )
-            )
-
-            return "error"
-
-        # ----------------------------------------------------
-        # SAVE FINAL DATETIME VALUES
-        # ----------------------------------------------------
-
-        check_in = get_datetime_str(
-            check_in_datetime
-        )
-
-        check_out = (
-            get_datetime_str(check_out_datetime)
-            if check_out_datetime
-            else None
-        )
-
-        frappe.db.set_value(
-            row.doctype,
-            row.name,
-            "check_in",
-            check_in
-        )
-
-        if check_out:
-            frappe.db.set_value(
-                row.doctype,
-                row.name,
-                "check_out",
-                check_out
-            )
-
-        # ----------------------------------------------------
-        # CREATE CHECK-IN
-        # ----------------------------------------------------
-
-        in_ref = row.in_checkin_ref
-
-        if not in_ref:
-
-            in_ref = create_employee_checkin(
-                employee=employee,
-                attendance_time=check_in,
-                log_type="IN"
-            )
-
-        # ----------------------------------------------------
-        # CREATE CHECK-OUT
-        # ----------------------------------------------------
-
-        out_ref = row.out_checkin_ref
-
-        if check_out and not out_ref:
-
-            out_ref = create_employee_checkin(
-                employee=employee,
-                attendance_time=check_out,
-                log_type="OUT"
-            )
-
-        # ----------------------------------------------------
-        # UPDATE ROW
-        # ----------------------------------------------------
-
-        frappe.db.set_value(
-            row.doctype,
-            row.name,
-            {
-                "in_checkin_ref": in_ref,
-                "out_checkin_ref": out_ref,
-                "post_status": "Posted",
-                "error_message": ""
-            }
-        )
-
-        return "posted"
-
-    except Exception as error:
-
-        frappe.log_error(
-            frappe.get_traceback(),
-            "Supervisor Attendance Posting Error"
-        )
-
-        update_row_status(
-            row,
-            status="Error",
-            error_message=str(error)
-        )
-
-        return "error"
-
-
-# ============================================================
-# BUILD DATETIME
-# ============================================================
-
-def build_datetime(datetime_value, time_value, sheet_date):
-    """
-    Return existing datetime or build one from
-    Sheet Date + Time.
-    """
-
-    if datetime_value:
-        return datetime_value
-
-    if time_value and sheet_date:
-        return f"{sheet_date} {time_value}"
-
-    return None
-
-
-# ============================================================
-# CREATE EMPLOYEE CHECKIN
-# ============================================================
-
-def create_employee_checkin(
-    employee,
-    attendance_time,
-    log_type
-):
-
-    checkin = frappe.get_doc({
-        "doctype": "Employee Checkin",
-        "employee": employee,
-        "time": attendance_time,
-        "log_type": log_type
-    })
-
-    checkin.insert(
-        ignore_permissions=True
-    )
-
-    return checkin.name
-
-
-# ============================================================
-# UPDATE CHILD ROW STATUS
-# ============================================================
-
-def update_row_status(
-    row,
-    status,
-    error_message=""
-):
-
-    frappe.db.set_value(
-        row.doctype,
-        row.name,
-        {
-            "post_status": status,
-            "error_message": error_message
-        }
-    )
-
-
-# ============================================================
-# UPDATE SHEET STATUS
-# ============================================================
-
-def update_sheet_status(sheet, posted):
-
-    if posted > 0:
-
-        frappe.db.set_value(
-            "Supervisor Attendance Sheet",
-            sheet.name,
-            {
-                "status": "Posted",
-                "posted_on": nowdate(),
-                "posted_by": frappe.session.user
-            }
-        )
-
-    else:
-
-        frappe.db.set_value(
-            "Supervisor Attendance Sheet",
-            sheet.name,
-            "status",
-            "Draft"
-        )
-
-    
-        
-          
-
-		
+        return {"ok": True, "posted_rows": 0, "skipped_rows": 0, "error_rows": 0, "msg": _("Already posted")}
+    sheet.validate()
+    rows = [row for row in sheet.employee if row.employee]
+    if not rows:
+        frappe.throw(_("Add employee attendance before posting."))
+    # Validate the entire batch before inserting. Exceptions roll it all back.
+    for row in rows:
+        if not row.wbs or not row.check_in or not row.check_out:
+            frappe.throw(_("Row {0}: WBS, Check In and Check Out are required before posting.").format(row.idx))
+        if row.in_checkin_ref or row.out_checkin_ref:
+            frappe.throw(_("Partially posted legacy attendance needs HR review before retrying."))
+        for stamp, kind in ((row.check_in, "IN"), (row.check_out, "OUT")):
+            if frappe.db.exists("Employee Checkin", {"employee": row.employee, "time": stamp, "log_type": kind}):
+                frappe.throw(_("Row {0}: an Employee Checkin already exists for this time and direction.").format(row.idx))
+    for row in rows:
+        for field, stamp, kind in (("in_checkin_ref", row.check_in, "IN"), ("out_checkin_ref", row.check_out, "OUT")):
+            punch = frappe.get_doc({"doctype": "Employee Checkin", "employee": row.employee, "time": stamp, "log_type": kind})
+            punch.insert()
+            row.set(field, punch.name)
+        row.post_status, row.error_message = "Posted", ""
+    sheet.status, sheet.posted_on, sheet.posted_by = "Posted", nowdate(), frappe.session.user
+    sheet.flags.attendance_posting = True
+    sheet.save()
+    return {"ok": True, "posted_rows": len(rows), "skipped_rows": 0, "error_rows": 0}

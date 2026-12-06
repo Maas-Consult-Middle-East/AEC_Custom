@@ -1,4 +1,10 @@
 frappe.ui.form.on('Supervisor Attendance Sheet', {
+    setup(frm) {
+        setup_attendance_wbs_queries(frm);
+    },
+    async project(frm) {
+        await clear_foreign_attendance_wbs(frm);
+    },
     refresh(frm) {
     if (!frm.is_new() && frm.doc.status !== "Posted") {
         frm.add_custom_button(__('Load Team'), () => load_team(frm));
@@ -14,8 +20,11 @@ frappe.ui.form.on('Supervisor Attendance Sheet', {
         clear_team(frm);
     },
 
-    wbs(frm) {
-        clear_team(frm);
+    async wbs(frm) {
+        if (frm.doc.wbs) {
+            await Promise.all((frm.doc.employee || []).filter(row => !row.wbs).map(row =>
+                frappe.model.set_value(row.doctype, row.name, 'wbs', frm.doc.wbs)));
+        }
     },
 
     sheet_date(frm) {
@@ -65,6 +74,7 @@ function load_team(frm) {
             employees.forEach(emp => {
                 const row = frm.add_child('employee');
                 row.employee = emp;
+                row.wbs = frm.doc.wbs || '';
 
                 row.post_status = "Not Posted";
                 row.in_checkin_ref = "";
@@ -308,38 +318,55 @@ function post_attendance(frm) {
         });
     });
 }
+function attendance_wbs_filters(project) {
+    return project ? {project, is_manpower: 1, disabled: 0} : {name: ['=', '']};
+}
+
+function setup_attendance_wbs_queries(frm) {
+    const query = () => ({filters: attendance_wbs_filters(frm.doc.project)});
+    frm.set_query('wbs', query);
+    frm.set_query('wbs', 'employee', query);
+}
+
+async function clear_foreign_attendance_wbs(frm) {
+    const names = [...new Set([frm.doc.wbs, ...(frm.doc.employee || []).map(r => r.wbs)].filter(Boolean))];
+    for (const name of names) {
+        const response = await frappe.db.get_value('WBS', name, ['project', 'is_manpower', 'disabled']);
+        const wbs = response.message || {};
+        if (!frm.doc.project || wbs.project !== frm.doc.project || !Number(wbs.is_manpower) || Number(wbs.disabled)) {
+            if (frm.doc.wbs === name) await frm.set_value('wbs', '');
+            await Promise.all((frm.doc.employee || []).filter(r => r.wbs === name).map(r =>
+                frappe.model.set_value(r.doctype, r.name, 'wbs', '')));
+        }
+    }
+}
+
 function bulk_wbs(frm) {
-    if (!frm.doc.employee || !frm.doc.employee.length) {
+    if (!frm.doc.employee?.length) {
         frappe.msgprint(__('No employees found.'));
         return;
     }
-
-    frappe.prompt(
-        [
-            {
-                fieldname: "wbs",
-                label: "Select WBS",
-                fieldtype: "Link",
-                options: "WBS",
-                reqd: 1
-            }
+    const dialog = new frappe.ui.Dialog({
+        title: __('Bulk WBS'),
+        fields: [
+            {fieldname: 'project', label: __('Project'), fieldtype: 'Link', options: 'Project', reqd: 1,
+                default: frm.doc.project,
+                onchange() { dialog.set_value('wbs', ''); }},
+            {fieldname: 'wbs', label: __('Manpower WBS'), fieldtype: 'Link', options: 'WBS', reqd: 1,
+                get_query() { return {filters: attendance_wbs_filters(dialog.get_value('project'))}; }}
         ],
-        function(values) {
-            let updated = 0;
-
-            $.each(frm.doc.employee, function(i, d) {
-                d.wbs = values.wbs;
-                updated++;
-            });
-
-            frm.fields_dict.employee.grid.refresh();
-            frm.refresh_field("employee");
+        primary_action_label: __('Apply'),
+        async primary_action(values) {
+            if (!values.project || !values.wbs) return;
+            await frm.set_value('project', values.project);
+            await frm.set_value('wbs', values.wbs);
+            await Promise.all(frm.doc.employee.map(row =>
+                frappe.model.set_value(row.doctype, row.name, 'wbs', values.wbs)));
+            frm.refresh_field('employee');
             frm.dirty();
-
-            frappe.msgprint(__('WBS applied to ' + updated + ' row(s).'));
-        },
-        __('Bulk WBS'),
-        __('Apply')
-    );
+            dialog.hide();
+            frappe.show_alert({message: __('WBS applied to all employee rows.'), indicator: 'green'});
+        }
+    });
+    dialog.show();
 }
-

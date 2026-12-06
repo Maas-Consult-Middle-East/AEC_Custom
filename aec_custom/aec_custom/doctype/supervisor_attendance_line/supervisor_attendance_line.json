@@ -67,27 +67,31 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Post Status",
-   "options": "Not Posted\nPosted\nError"
+   "options": "Not Posted\nPosted\nError",
+   "read_only": 1
   },
   {
    "fieldname": "in_checkin_ref",
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "IN Checkin Ref",
-   "options": "Employee Checkin"
+   "options": "Employee Checkin",
+   "read_only": 1
   },
   {
    "fieldname": "out_checkin_ref",
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "OUT Checkin Ref",
-   "options": "Employee Checkin"
+   "options": "Employee Checkin",
+   "read_only": 1
   },
   {
    "fieldname": "error_message",
    "fieldtype": "Small Text",
    "in_list_view": 1,
-   "label": "Error Message"
+   "label": "Error Message",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 1,

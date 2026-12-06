@@ -30,18 +30,30 @@ AEC Custom adds a **Work Breakdown Structure (WBS)** for organizing work and tra
 
 The captured report fixtures contain **WBS**, **WBS Report 2A**, **WBS Report 2B**, **WBS Commitment Vs Release** and **WBS Release Balance**. Test-site metadata instead includes **Detailed WBS** among its WBS reports. This difference must be reconciled before claiming a fresh installation reproduces all configured reports.
 
+## Attendance and project controls — proposed improvements
+
+The feature branch adds a **Project** link and a **Manpower** checkbox to WBS. Checked means Manpower; unchecked means Material. Parent and child WBS must share a Project. Existing WBS are not automatically assigned to a Project or marked as Manpower.
+
+On Supervisor Attendance Sheet, select **Project** first. Default WBS, employee-row WBS and the **Bulk WBS** dialog offer active Manpower WBS for that Project only. Bulk WBS asks for Project before WBS and updates the saved form values for all employee rows. Purchase Order header/item WBS links are also restricted to their selected Project, supporting both `wbs` and `custom_wbs` field names.
+
+Server checks reject overlapping work periods for the same employee within a sheet or across other non-cancelled Supervisor Attendance Sheets, regardless of supervisor, WBS or Project. Back-to-back periods such as 08:00–12:00 and 12:00–16:00 are allowed. A check-in without a check-out occupies an open period until completed. Use full datetimes for overnight periods; time-only entries use Sheet Date.
+
+Posting requires a complete IN/OUT pair and WBS on every employee row. The whole batch is checked before inserting punches, repeated posting is a no-op, and previously posted time/allocation fields cannot be changed. Normal Employee Checkin create permissions apply; no roles are automatically granted. Legacy partially posted records require HR review.
+
+Portable tests cover interval and controller behavior plus client filters/bulk application. They do not replace a real Frappe/MariaDB migration, simultaneous-request, rollback and ordinary-role acceptance test. See [acceptance checklist](docs/wbs-controls-acceptance.md). These changes are prepared on an isolated feature branch; no live site has been updated.
+
 ## Requirements and review points
 
 Packaging declares Python 3.10+ and Frappe 14–16. The features also use ERPNext procurement and HRMS Employee Checkin records. Compatibility on the target Cloud bench has not been tested.
 
-- WBS budget/release checks and transfer orchestration are implemented in browser scripts. The WBS server controller inherits NestedSet without equivalent custom validation. Transfers save the two records in separate requests; server authorization, concurrency and failure recovery need review.
+- WBS project consistency and release-versus-budget checks now also run on the server. Budget transfers still save the two records in separate requests; transfer authorization, concurrency and failure recovery need separate review.
 - The Supplier Quotation hook names a function absent from its captured module. That module contains request-time code at import scope. The dialog also calls a controller path absent from the captured files. Do not treat this feature as operationally verified.
 - Attendance posting inserts check-in records with elevated permission handling. Verify who can call it and which employees they may manage.
 - No WBS calculation, purchasing submission, budget transfer, attendance posting or ordinary-user permission test was executed during preservation.
 
 Production and integration settings were left unchanged. Installing this app on the Cloud trial or enabling any integration is a separate migration step.
 
-## Source and license
+## Base source and license
 
 Preserved from `/home/frappe/frappe-bench/apps/aec_custom`, branch `main`, source commit `de3388ee233cef5872782560ea5672f6295542b7`. The capture contains 55 tracked files; individual file hashes were verified. Git history, site configuration, site files and database records were not captured for publication. A credential-pattern scan found no matches in these files; that is a limited scan, not a complete security audit.
 

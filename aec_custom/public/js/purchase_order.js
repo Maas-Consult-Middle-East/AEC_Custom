@@ -42,20 +42,46 @@ frappe.ui.form.on('Purchase Order Item', {
 // WBS QUERY FILTER
 // ============================================================
 
-function setup_wbs_queries(frm) {
-    const wbs_filter = () => ({
-        filters: [
-            ['WBS', 'release', '>', 0]
-        ]
-    });
-
-    // Parent WBS
-    frm.set_query('wbs', wbs_filter);
-
-    // Child table WBS
-    frm.set_query('wbs', 'items', wbs_filter);
+function purchase_wbs_filters(project) {
+    return project ? {project, release: ['>', 0], disabled: 0} : {name: ['=', '']};
 }
 
+function setup_wbs_queries(frm) {
+    for (const field of ['wbs', 'custom_wbs']) {
+        if (frm.fields_dict[field]) {
+            frm.set_query(field, () => ({filters: purchase_wbs_filters(frm.doc.project)}));
+        }
+        if (frappe.meta.get_docfield('Purchase Order Item', field)) {
+            frm.set_query(field, 'items', (doc, cdt, cdn) => {
+                const row = locals[cdt][cdn];
+                return {filters: purchase_wbs_filters(row.project || doc.project)};
+            });
+        }
+    }
+}
+
+async function clear_foreign_purchase_wbs(frm, row) {
+    const project = row ? (row.project || frm.doc.project) : frm.doc.project;
+    for (const field of ['wbs', 'custom_wbs']) {
+        const name = row ? row[field] : frm.doc[field];
+        if (!name) continue;
+        const response = await frappe.db.get_value('WBS', name, 'project');
+        if (!project || response.message?.project !== project) {
+            if (row) await frappe.model.set_value(row.doctype, row.name, field, '');
+            else await frm.set_value(field, '');
+        }
+    }
+}
+
+frappe.ui.form.on('Purchase Order', {
+    async project(frm) {
+        await clear_foreign_purchase_wbs(frm);
+        for (const row of frm.doc.items || []) await clear_foreign_purchase_wbs(frm, row);
+    }
+});
+frappe.ui.form.on('Purchase Order Item', {
+    async project(frm, cdt, cdn) { await clear_foreign_purchase_wbs(frm, locals[cdt][cdn]); }
+});
 
 // ============================================================
 // VALIDATE WBS RELEASE

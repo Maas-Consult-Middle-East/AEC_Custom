@@ -120,6 +120,9 @@ doctype_js = {
 # Hook on document methods and events
 
 doc_events = {
+    "Purchase Order": {
+        "validate": "aec_custom.events.purchase_order.validate_wbs_project",
+    },
 	"Item": {
 		"before_save": "aec_custom.events.item.set_item_name",
 	},

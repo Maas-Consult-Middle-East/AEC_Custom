@@ -1,4 +1,15 @@
 frappe.ui.form.on('WBS', {
+    setup(frm) {
+        setup_wbs_project_queries(frm);
+    },
+    async project(frm) {
+        if (frm.doc.parent_wbs) {
+            const parent = await frappe.db.get_value('WBS', frm.doc.parent_wbs, 'project');
+            if (parent.message?.project !== frm.doc.project) {
+                await frm.set_value('parent_wbs', '');
+            }
+        }
+    },
     refresh(frm) {
         toggle_naming_series_field(frm);
         show_placement_path(frm);
@@ -22,6 +33,12 @@ frappe.ui.form.on('WBS', {
         validate_budget_release(frm);
     }
 });
+
+function setup_wbs_project_queries(frm) {
+    frm.set_query('parent_wbs', () => ({filters: frm.doc.project
+        ? {project: frm.doc.project, is_group: 1, disabled: 0, name: ['!=', frm.doc.name]}
+        : {name: ['=', '']}}));
+}
 
 
 /* ============================================================
